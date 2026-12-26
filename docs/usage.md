@@ -1,0 +1,210 @@
+# 使用指南
+
+> 从 README 拆出来的一节，内容不变。日常三步：纳管账号 → 分发密钥 → 下游接入；
+> 另外还有密钥自查用量（第 3 节）——下游自己就能查，不用来问你。
+
+### 1. 纳管账号
+
+登录后进入「账号」页，点右上角 **添加账号** → 用微信 / QQ 扫码 → 授权成功后自动签到、落盘并重载上游容器。
+
+### 2. 分发密钥
+
+进入「密钥」页点 **新建密钥**，按需设置：
+
+- **限定版本** —— 国内版密钥只能调国内版模型，国际版密钥只能调 `global:` 开头的
+  国际版模型，跨版本调用会被拒绝（`/v1/models` 也只返回对应版本的模型）。
+  默认跟随当前所在版本；选「不限制」则两版都能调
+- **绑定上游** —— 在「设置 → 上游」里配了多个上游之后，这里可以选一个：这把密钥的
+  请求只走那个上游的账号池（不选 = 默认上游，即 `WB2API_BASE` 那一套）。
+  把密钥分给不同的人 / 业务时，用它做账号池隔离
+- **有效期** —— 留空或 0 表示永不过期
+- **最大 IP 数** —— 限制同一密钥可使用的来源 IP 数量
+- **IP 白名单** —— 更严格，仅允许指定 IP / CIDR 调用
+- **模型白名单** —— 在所选版本之内再限制到具体模型
+- **Token 配额** —— Token 用尽后自动拒绝（按 prompt + completion 累计）
+- **积分配额** —— 按**真实扣费**累计的额度，用尽后同样拒绝（429）。
+
+  为什么除了 Token 还要有积分：**同样 1M Token，便宜模型与贵模型的扣费能差
+  几十倍**，拿 Token 数当预算估不出实际花了多少。数据来自上游每次响应末帧
+  `usage.credit`（真实扣费，不是估算），与「用量统计」页看到的是同一份。
+
+  两个额度**各自独立**，任一超限即拒绝，都留 0 = 不限。上游没返回该字段的调用
+  **不计入**（而不是按 0 记）：那代表「不知道扣了多少」，按 0 记等于把它当免费，
+  数字会假装准确。代价是老版本上游（2026-09-13 之前）下这个额度**不会增长**，
+  界面上用量一直是 0 —— 那种情况下请用 Token 配额。
+
+密钥明文**只在创建时展示一次**，请立即保存。
+
+### 3. 密钥自查用量
+
+下游拿到密钥后可以**自己查还剩多少**，不用登录面板：
+
+```bash
+curl https://wb.example.com/v1/usage -H "Authorization: Bearer wbk_xxxxxxxx"
+```
+
+返回这把密钥的已用 / 上限 / 剩余（Token 与积分各一组，上限为 `null` 表示不限额）、
+有效期与是否已过期、绑定的模型范围。它读的是**面板已经记下的数字**，查询本身
+不会向腾讯发起任何请求、也不算一次调用 —— 所以额度用尽、已过期或被停用时
+**照样能查**，正好用来确认「调不动」是哪种原因。适合写进自己的监控脚本。
+
+### 4. 下游接入
+
+完全兼容 OpenAI 协议，Base URL 指向本服务的 `/v1`：
+
+```bash
+curl https://wb.example.com/v1/chat/completions \
+  -H "Authorization: Bearer wbk_xxxxxxxx" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "glm-5.2",
+    "messages": [{"role": "user", "content": "你好"}],
+    "stream": true
+  }'
+```
+
+Python 示例：
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://wb.example.com/v1",
+    api_key="wbk_xxxxxxxx",
+)
+
+resp = client.chat.completions.create(
+    model="glm-5.2",
+    messages=[{"role": "user", "content": "你好"}],
+    stream=True,
+)
+for chunk in resp:
+    print(chunk.choices[0].delta.content or "", end="")
+```
+
+> 流式请求会自动注入 `stream_options.include_usage=true`，以便精确统计 Token 消耗。
+
+<details>
+<summary><b>OpenAI Responses API（Codex / DeepSeek Harness 等）</b></summary>
+
+本服务同时提供 Responses 协议（`/v1/responses`，SDK 的 `baseURL` 不含 `/v1`
+时也支持 `/responses`）。请求体用 `input` 而非 `messages`，`instructions` 承载
+system 文本：
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="https://wb.example.com/v1", api_key="wbk_xxxxxxxx")
+
+resp = client.responses.create(
+    model="glm-5.2",
+    instructions="你是一个简洁的助手",
+    input="你好",
+    stream=True,
+)
+for event in resp:
+    if event.type == "response.output_text.delta":
+        print(event.delta, end="")
+```
+
+工具调用同样支持：客户端发扁平形状的 `tools`（`{type:"function", name, parameters}`），
+返回的是 `function_call` 输出项与 `response.function_call_arguments.delta` 事件。
+
+> 只发 `openai-responses` 协议的客户端（如 DeepSeek Harness 的自定义提供方）
+> 把「API 协议」选成 `openai-responses` 即可；它谈的协议与
+> `openai-completions` 不是同一个，需要单独建一个提供方。
+
+</details>
+
+<details>
+<summary><b>Anthropic Messages API（Claude Code / Cursor / Cline 等）</b></summary>
+
+只认 Anthropic 协议的客户端可直接把 Base URL 指向本服务——`ANTHROPIC_BASE_URL`
+配到根路径即可（协议层面 `/v1/messages` 与官方一致）：
+
+```bash
+export ANTHROPIC_BASE_URL=https://wb.example.com
+export ANTHROPIC_AUTH_TOKEN=wbk_xxxxxxxx   # 也接受 x-api-key 头
+export ANTHROPIC_MODEL=glm-5.2
+```
+
+模型名与 OpenAI 侧**同一套**（含 `global:` 前缀的版本规则与密钥版本隔离），
+`/v1/messages/count_tokens` 亦可用。
+
+> **Claude Code 提示「context assumed to be 200k tokens」（#484）**
+>
+> Claude Code 只认自己内置的模型名清单。给它一个清单之外的名字（`glm-5.2`、
+> `cn:deepseek-v4.1-flash` 这类上游名），它会提示
+> `Model "…" isn't recognized · context assumed to be 200k tokens · update Claude Code`，
+> 并**按 200k 规划上下文**。这不是上游或网关把窗口砍到了 200k，而是客户端不敢往里
+> 塞更多 —— 是客户端行为，网关无法改写。（`/v1/models` 里确实带 `context_length`，
+> 取自上游模型目录，但那是 OpenAI 协议，走 `/v1/messages` 的 Claude Code 不读它。）
+>
+> 绕过办法：在「设置 → 模型映射」里**反向**加一条，让下游看到的是 Claude 认识的
+> 名字，网关再换成真实模型：
+>
+> ```
+> claude-sonnet-4-5-20250929  →  glm-5.2
+> ```
+>
+> 然后把 Claude Code 的模型设成 `claude-sonnet-4-5-20250929`。这样客户端按内置清单里
+> 该模型的窗口来规划，网关按映射表把请求换成 `glm-5.2` 发给账号池；请求日志的
+> 「映射后模型」记的仍是真实模型，排查不受影响。
+>
+> 若映射后仍提示 200k，说明这个名字不在你装的 Claude Code 那版清单里 —— 换一个更
+> 通用的名字（例如 `claude-sonnet-4-5`）或升级 Claude Code。
+
+</details>
+
+<details>
+<summary><b>生图 / 改图 / 视频生成</b></summary>
+
+先确认所选上游支持图片和视频生成。使用随包网关时，面板和网关都要更新。仅升级面板时，旧网关可能返回 404。以下模型名仅作示例，请替换为账号可用的模型。
+
+媒体模型在 `/v1/models` 里单独带 `image_generation` / `video_generation` 标记，不要把它们当聊天模型调用。
+模型中心 `/models` 也会显示「生图 / 视频」类型徽章、数量统计和类型筛选；聊天测试台只列出聊天模型。生图 / 视频模型取自腾讯配置目录的全量清单（与官方客户端同源；它们不出现在客户端的对话菜单里），生视频台默认选中官方的默认视频模型。腾讯没有下发某一类媒体模型时，才会用官方客户端随包 `product.json` 里的内置模型补上这一类，并在来源标注中注明；内置条目只解决“目录里看不到”，能否真正调用仍取决于账号权限和上游返回。
+
+点徽章或二级导航进入 **生图台** `/image-studio` 与 **生视频台** `/video-studio`：选模型、写提示词，可选打开「提示词优化」（用任一聊天模型把描述改写得更出片，结果回填输入框可再手改），然后生成图片，或提交视频任务并自动轮询进度、完成后在线播放或下载。生图台不带参考图时列的是文生图模型，带上参考图后自动换成图生图模型（与官方客户端按目录标签分别选模型一致）。生视频台的输入图（首帧、尾帧、参考图）每一边需在 256 到 5760 像素之间，过小或过大的图会在上传时等比缩放并提示。两者都真实消耗积分，仅管理员可用。预览、播放与下载都由浏览器直连成品所在的存储，成品的字节不经过面板转发（面板只负责提交任务和查询进度）。生成记录与选过的提示词优化模型保存在当前浏览器里（按版本分开，换浏览器或清除浏览器数据即清空）；成品本身是上游的临时直链，约 12 小时后失效，过期后记录仍在但无法再预览、播放或下载，要保存请及时下载。
+
+面板通过反向代理访问时，这两个台的写请求会校验来源：反代若改写了 `Host`，以浏览器的同源声明为准。使用不发送该声明的旧浏览器时，请让反代透传 `Host` 与 `X-Forwarded-Proto`，或把面板的公网来源填进 `WB_CORS_ORIGINS`，否则会提示「请求 Origin 与面板来源不一致」。
+
+```bash
+# 文生图
+curl https://wb.example.com/v1/images/generations \
+  -H "Authorization: Bearer wbk_xxxxxxxx" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"cn:hunyuan-image-alpha","prompt":"一只猫"}'
+
+# 图生图（JSON）
+curl https://wb.example.com/v1/images/edits \
+  -H "Authorization: Bearer wbk_xxxxxxxx" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"cn:hunyuan-image-alpha-edit","prompt":"改成蓝色","image":["https://example.com/a.png"]}'
+
+# 提交视频任务；wait=false 先拿 task_id
+curl https://wb.example.com/v1/videos \
+  -H "Authorization: Bearer wbk_xxxxxxxx" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"cn:minimax-video-h3","prompt":"一只猫在草地上奔跑","seconds":4,"wait":false}'
+
+# 查询 / 下载
+curl https://wb.example.com/v1/videos/TASK_ID \
+  -H "Authorization: Bearer wbk_xxxxxxxx"
+curl -L https://wb.example.com/v1/videos/TASK_ID/content \
+  -H "Authorization: Bearer wbk_xxxxxxxx" -o out.mp4
+```
+
+生成会消耗积分，实际用量取决于模型和参数，以回执中的 `usage.credit` 为准。视频任务与提交它的 API Key 绑定；清空请求日志后，旧任务会返回 `404 task_not_found`。
+
+</details>
+
+<details>
+<summary><b>可用模型</b></summary>
+
+以「设置 → 可用模型」实时拉取结果为准，常见如下（上下文均为 131072）：
+
+`glm-5.2` · `glm-5.1` · `glm-5v-turbo` · `kimi-k2.7` · `minimax-m3` · `hy3` · `hy3-preview`
+
+</details>
+
+---

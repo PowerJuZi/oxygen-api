@@ -1,0 +1,215 @@
+"""登录态失效标记（issue #490）。
+
+判定要克制：只认**明确的 401**、连续两次才置位、非 401 的临时失败不动标记、
+查询成功或重登成功立即清除。列表侧把它变成布尔字段 `needs_relogin` 并把积分
+快照置空 —— 旧快照会让用户以为账号还能用。
+"""
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from server import config, db
+from server.routers import accounts
+from server.services import credits, wb2api
+
+
+class _IsolatedDb(unittest.TestCase):
+    """独立临时库：标记存在 settings 表里，不能碰真的 manager.db。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._orig_db = config.DB_PATH
+        self._orig_users = config.USERS_FILE
+        config.DB_PATH = Path(self._tmp.name) / 's.db'
+        config.USERS_FILE = Path(self._tmp.name) / 'users.json'
+        db._conn = None
+        db.connect()
+        wb2api.invalidate_session_dead_cache()
+
+    def tearDown(self) -> None:
+        if db._conn is not None:
+            db._conn.close()
+        db._conn = None
+        config.DB_PATH = self._orig_db
+        config.USERS_FILE = self._orig_users
+        wb2api.invalidate_session_dead_cache()
+        try:
+            self._tmp.cleanup()
+        except PermissionError:
+            pass
+
+
+class SessionDeadTest(_IsolatedDb):
+
+    # ── 判定 ──────────────────────────────────────────────
+    def test_exact_401_only(self) -> None:
+        self.assertTrue(credits._is_upstream_401('查询失败 code=401'))
+        # 4010 之类的其它业务码不能被当成 401
+        self.assertFalse(credits._is_upstream_401('查询失败 code=4010'))
+        self.assertFalse(credits._is_upstream_401('查询失败 code=403'))
+        # 网络/代理异常不算登录态失效
+        self.assertFalse(credits._is_upstream_401('查询异常: ConnectTimeout'))
+        self.assertFalse(credits._is_upstream_401('查询失败 code=401（代理认证失败）'))
+
+    def test_single_failure_does_not_mark(self) -> None:
+        credits.note_session_failure('u1')
+        self.assertEqual(set(), credits.session_dead_uids(),
+                         '一次 401 不应直接判死（可能是网关抖动）')
+
+    def test_two_failures_mark(self) -> None:
+        credits.note_session_failure('u1')
+        credits.note_session_failure('u1')
+        self.assertEqual({'u1'}, credits.session_dead_uids())
+
+    def test_clear_on_success(self) -> None:
+        credits.note_session_failure('u1')
+        credits.note_session_failure('u1')
+        self.assertEqual({'u1'}, credits.session_dead_uids())
+        credits.clear_session_dead('u1')
+        self.assertEqual(set(), credits.session_dead_uids())
+
+    def test_forget_clears_mark(self) -> None:
+        credits.note_session_failure('u1')
+        credits.note_session_failure('u1')
+        credits.forget('u1')
+        self.assertEqual(set(), credits.session_dead_uids(),
+                         '账号删除后标记必须一起清掉，否则 uid 复用时误报')
+
+    def test_ttl_expiry(self) -> None:
+        credits.note_session_failure('u1')
+        credits.note_session_failure('u1')
+        # 把置位时刻拨回 TTL 之外
+        marks = credits._session_dead_raw()
+        marks['u1']['at'] = time.time() - credits._SESSION_DEAD_TTL - 1
+        credits._save_session_dead(marks)
+        self.assertEqual(set(), credits.session_dead_uids())
+
+    # ── 本地过期令牌不算「被上游作废」（issue #546）──────────
+    def _fetch_401(self, auth: dict) -> tuple:
+        async def fake_fetch(_auth: dict):
+            return False, None, '查询失败 code=401', []
+
+        with mock.patch.object(credits.tencent, 'fetch_credits', fake_fetch):
+            return asyncio.run(credits.get_credits(auth, record=False))
+
+    def test_expired_local_token_401_not_marked(self) -> None:
+        """令牌已过期时的 401 是预期结果（还没续期），不能说成被上游作废。"""
+        auth = {'uid': 'u-exp', 'access_token': 'at',
+                'expires_at': int(time.time()) - 60}
+        self._fetch_401(auth)
+        self._fetch_401(auth)
+        self.assertEqual(set(), credits.session_dead_uids())
+
+    def test_unexpired_token_401_still_marks(self) -> None:
+        auth = {'uid': 'u-live', 'access_token': 'at',
+                'expires_at': int(time.time()) + 3600}
+        self._fetch_401(auth)
+        self._fetch_401(auth)
+        self.assertEqual({'u-live'}, credits.session_dead_uids())
+
+    def test_missing_expiry_keeps_old_rule(self) -> None:
+        """解不出到期时间就不臆测过期：仍按连续 401 计数。"""
+        auth = {'uid': 'u-noexp', 'access_token': 'at'}
+        self._fetch_401(auth)
+        self._fetch_401(auth)
+        self.assertEqual({'u-noexp'}, credits.session_dead_uids())
+
+    def test_refreshed_token_counts_again(self) -> None:
+        """过期期间不计数；换成未过期的新令牌后 401 仍能正常置位。"""
+        auth = {'uid': 'u-ref', 'access_token': 'old',
+                'expires_at': int(time.time()) - 60}
+        self._fetch_401(auth)
+        self._fetch_401(auth)
+        self.assertEqual(set(), credits.session_dead_uids())
+        auth.update(access_token='new', expires_at=int(time.time()) + 3600)
+        self._fetch_401(auth)
+        self._fetch_401(auth)
+        self.assertEqual({'u-ref'}, credits.session_dead_uids())
+
+    def test_successful_query_clears_mark(self) -> None:
+        credits.note_session_failure('u-ok')
+        credits.note_session_failure('u-ok')
+        self.assertEqual({'u-ok'}, credits.session_dead_uids())
+
+        async def fake_ok(_auth: dict):
+            return True, 100, '查询成功', []
+
+        with mock.patch.object(credits.tencent, 'fetch_credits', fake_ok):
+            asyncio.run(credits.get_credits({'uid': 'u-ok'}, record=False))
+        self.assertEqual(set(), credits.session_dead_uids())
+
+    def test_mark_changes_invalidate_list_cache(self) -> None:
+        """标记置位/清除后，列表侧 30 秒缓存必须立刻失效。"""
+        wb2api._SESSION_DEAD_CACHE = {'at': time.time(), 'set': set()}
+        credits.note_session_failure('u-cache')
+        credits.note_session_failure('u-cache')
+        self.assertIn('u-cache', wb2api._session_dead_cached(),
+                      '置位后列表仍拿旧缓存')
+        credits.clear_session_dead('u-cache')
+        self.assertNotIn('u-cache', wb2api._session_dead_cached(),
+                         '清除后列表仍显示需重登（缓存未失效）')
+
+    # ── 列表合并 ───────────────────────────────────────────
+    def test_merge_pool_status_flags_and_blanks_credits(self) -> None:
+        uid = 'a' * 32
+        self.addCleanup(self._reset_session_cache)
+        wb2api._SESSION_DEAD_CACHE = {'at': time.time(), 'set': {uid}}
+        accounts = [{'uid': uid, 'file': 'workbuddy-a.json'}]
+        status = {'accounts': [{'uid': uid, 'credits': 1234}]}
+        out = wb2api.merge_pool_status(accounts, status)
+        self.assertTrue(out[0]['needs_relogin'])
+        self.assertIsNone(out[0]['credits'], '失效账号不能继续展示旧快照')
+        self.assertIn('登录态失效', out[0]['invalid_reason'])
+
+    def test_merge_pool_status_defaults_false(self) -> None:
+        self.addCleanup(self._reset_session_cache)
+        wb2api._SESSION_DEAD_CACHE = {'at': time.time(), 'set': set()}
+        accounts = [{'uid': 'b' * 32, 'file': 'workbuddy-b.json'}]
+        status = {'accounts': [{'uid': 'b' * 32, 'credits': 10}]}
+        out = wb2api.merge_pool_status(accounts, status)
+        self.assertFalse(out[0]['needs_relogin'])
+        self.assertEqual(10, out[0]['credits'])
+
+    @staticmethod
+    def _reset_session_cache() -> None:
+        wb2api.invalidate_session_dead_cache()
+
+
+class ProbeClearsMarkTest(_IsolatedDb):
+    """测活成功说明令牌可用 → 清掉「需重登」标记（issue #546）。"""
+
+    def _run_test(self, ok: bool) -> dict:
+        credits.note_session_failure('uid-probe')
+        credits.note_session_failure('uid-probe')
+        self.assertEqual({'uid-probe'}, credits.session_dead_uids())
+        raw = {'account': {'uid': 'uid-probe'}, 'auth': {'accessToken': 'at'}}
+
+        async def fake_probe(_auth: dict) -> tuple[bool, str]:
+            return ok, 'ok' if ok else 'code=401'
+
+        with mock.patch.object(accounts, '_group', return_value={'id': None, 'name': '默认'}), \
+             mock.patch.object(accounts, '_require_dir', return_value=Path('.')), \
+             mock.patch.object(accounts, '_load', return_value=raw), \
+             mock.patch.object(accounts.tencent, 'probe_account', fake_probe), \
+             mock.patch.object(accounts, '_invalidate_account_cache'):
+            return asyncio.run(accounts.account_test('workbuddy-probe.json'))
+
+    def test_probe_success_clears_mark(self) -> None:
+        out = self._run_test(True)
+        self.assertTrue(out['ok'])
+        self.assertEqual(set(), credits.session_dead_uids(),
+                         '测活通过后账号仍挂着「需重登」')
+
+    def test_probe_failure_keeps_mark(self) -> None:
+        out = self._run_test(False)
+        self.assertFalse(out['ok'])
+        self.assertEqual({'uid-probe'}, credits.session_dead_uids())
+
+
+if __name__ == '__main__':
+    unittest.main()

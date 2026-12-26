@@ -1,0 +1,15 @@
+[Unit]
+Description=Oxygen Api Portal (public API gateway + admin console on :8020)
+After=network.target oxygen-pool.service
+Wants=oxygen-pool.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/oxygen-api/oxygen-api
+ExecStart=/opt/oxygen-api/.venv/bin/python run.py
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

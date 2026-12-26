@@ -1,0 +1,18 @@
+[Unit]
+Description=Oxygen Api Pool Engine (internal :7864)
+After=network.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/oxygen-api
+ExecStart=/opt/oxygen-api/.venv/bin/python -m server.serve --host 127.0.0.1 --port 7864 --env-file .env
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+# 如不用 root，请把用户加入 docker 组并确保 /opt/oxygen-api/data 可写：
+# User=oxygen
+# Group=oxygen
+
+[Install]
+WantedBy=multi-user.target

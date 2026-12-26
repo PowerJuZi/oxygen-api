@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0078d4">
+<title>Oxygen Api · 号池引擎</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='5' fill='%230078d4'/%3E%3Ctext x='32' y='44' font-family='Segoe UI,Arial,sans-serif' font-size='30' font-weight='700' text-anchor='middle' fill='%23fff'%3EO%E2%82%82%3C/text%3E%3C/svg%3E">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: #fff;
+    background:
+      radial-gradient(1000px 560px at 78% -10%, rgba(0, 183, 195, .30), transparent 60%),
+      radial-gradient(900px 520px at 8% 108%, rgba(74, 144, 226, .28), transparent 62%),
+      linear-gradient(150deg, #0a1020 0%, #101a2e 52%, #0b1322 100%);
+    overflow: hidden;
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .35;
+    background-image: linear-gradient(rgba(255,255,255,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.045) 1px, transparent 1px);
+    background-size: 44px 44px;
+    -webkit-mask-image: radial-gradient(760px 520px at 50% 46%, #000 20%, transparent 100%);
+            mask-image: radial-gradient(760px 520px at 50% 46%, #000 20%, transparent 100%);
+  }
+  .wrap { position: relative; width: min(560px, 88vw); text-align: center; padding: 20px 0; }
+  .tile {
+    width: 96px; height: 96px; margin: 0 auto 26px; border-radius: 4px;
+    display: grid; place-items: center; background: #0078d4;
+    box-shadow: 0 20px 46px rgba(0, 120, 212, .42), inset 0 0 0 1px rgba(255,255,255,.16);
+    font-family: "Segoe UI", Arial, sans-serif; font-weight: 700; font-size: 36px; letter-spacing: -1px;
+  }
+  h1 { margin: 0 0 10px; font-size: 34px; letter-spacing: .5px; font-weight: 600; }
+  .sub { margin: 0 0 6px; color: rgba(232, 240, 255, .74); font-size: 14px; line-height: 1.8; }
+  .hint { margin: 0 0 22px; color: rgba(200, 216, 240, .55); font-size: 12.5px; word-break: break-all; }
+  .bar { width: 168px; height: 3px; margin: 0 auto 26px; border-radius: 2px; background: rgba(255,255,255,.12); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 42%; border-radius: 2px; background: #3fd0e0; animation: slide 1.15s ease-in-out infinite; }
+  @keyframes slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(350%); } }
+  .btn {
+    display: inline-block; padding: 0 26px; height: 42px; line-height: 42px; border-radius: 2px;
+    background: #0078d4; color: #fff; text-decoration: none; font-size: 14px; font-weight: 600;
+    box-shadow: 0 10px 24px rgba(0, 120, 212, .35);
+    transition: background .15s, transform .15s;
+  }
+  .btn:hover { background: #1a86d9; transform: translateY(-1px); }
+  .api-note { margin: 26px 0 0; color: rgba(190, 208, 235, .5); font-size: 12px; line-height: 1.8; }
+  .api-note code { font-family: Consolas, "Cascadia Mono", monospace; color: rgba(232, 240, 255, .8); }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="tile">O<sub style="font-size:20px">2</sub></div>
+  <h1>Oxygen Api</h1>
+  <p class="sub">号池引擎运行中 · 管理后台已整合至 Oxygen Api 控制台</p>
+  <p class="hint">正在前往 <span id="target">…</span></p>
+  <div class="bar"><i></i></div>
+  <a class="btn" id="go" href="#">进入管理后台</a>
+  <p class="api-note">OpenAI 兼容接口：<code id="api">/v1</code><br>请使用 Oxygen Api 控制台中创建的令牌（sk-…）调用</p>
+</main>
+<script>
+  (function () {
+    var host = location.hostname || '127.0.0.1';
+    var portal = location.protocol + '//' + host + ':8020/#/admin/pool';
+    document.getElementById('target').textContent = portal;
+    document.getElementById('go').href = portal;
+    document.getElementById('api').textContent = location.origin + '/v1';
+    setTimeout(function () { location.replace(portal); }, 900);
+  })();
+</script>
+</body>
+</html>

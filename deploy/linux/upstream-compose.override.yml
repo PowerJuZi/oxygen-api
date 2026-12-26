@@ -1,0 +1,6 @@
+# 复制到 upstream/docker-compose.override.yml：
+# 让上游调度服务只绑定本机回环，不对公网暴露 7863。
+services:
+  wb2api:
+    ports:
+      - "127.0.0.1:7863:7863"

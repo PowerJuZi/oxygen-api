@@ -1,0 +1,59 @@
+# 私钥、令牌、数据库、日志、真实配置 —— 永远不进仓库
+.env
+.env.*
+!.env.example
+!*.env.example
+*.env
+*.key
+*.pem
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+*.pid
+initial-admin-password.txt
+upstream/.apikey
+upstream/config.json
+
+# 运行时数据目录（账号授权、用户数据、沙盒档案）
+data/
+oxygen-api/data/
+upstream/auths/
+upstream/data/
+upstream/backups/
+backups/
+sandboxes/
+
+# Python / Node / 内置运行时缓存
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.runtime/
+node_modules/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# 编译产物与安装包
+*.exe
+*.dll
+*.pyd
+*.so
+*.dylib
+dist/
+build/
+
+# 编辑器 / 操作系统杂物
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.tmp
+*~
