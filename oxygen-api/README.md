@@ -5,6 +5,7 @@
 - 对外：邀请码注册的用户体系 + `sk-…` API 令牌 + `/v1/*` OpenAI 兼容网关（流式 SSE、CORS、用量计费）
 - 对内：管理员在同一后台管理**用户 / 令牌 / 邀请码 / 积分 / 日志 / 模型**，以及**纳管账号 / 扫码添加 / 积分余额 / 出口线路 / 实例沙盒**
 - 一套登录、一套界面：号池引擎不再单独维护前端，只保留极简落地页并自动跳转 Oxygen Api 控制台
+- 实用工具：**免登录**的「视频解析下载」栏目，支持抖音与哔哩哔哩公开视频
 
 > 目录：`Oxygen Api/`（仓库根目录）
 > 本目录同时是号池引擎（基于 workbuddy-manager v2.12.12 二次修改）的根目录；`oxygen-api/` 为控制台与中转站。Windows 一键包复用根目录 `.runtime\python`（Python 3.11）无需另装依赖；源码部署请按根目录 `DEPLOY.md` 建虚拟环境安装 `requirements.txt`。
@@ -150,3 +151,13 @@ Oxygen Api/                        ← 桌面文件夹（原 WorkBuddyManager）
 
 - 「号池管理 → 纳管账号」列表：读取账号时顺带调用号池引擎 `/api/accounts/refresh-credits?force=false`（命中 60s 缓存），用实时余额覆盖上游 `/status` 旧快照，卡片显示「号池总积分」。
 - 新增 `POST /api/admin/pool/accounts/refresh-credits` 与页面上「刷新积分」按钮：强制绕过缓存直查上游（`force=true`），返回每个账号最新积分。
+
+## 十、实用工具 · 视频解析下载（2026-12-28）
+
+- **入口**：登录主页右上角「实用工具」、登录卡片里的「实用工具 · 视频解析下载」，以及登录后的侧栏「实用工具 → 视频解析下载」；路由 `#/tools`，**不登录也能用**。
+- **用法**：粘贴抖音或哔哩哔哩公开视频链接（支持整段分享口令、`v.douyin.com` / `b23.tv` 短链）→ 解析标题、作者、时长、封面 → 选清晰度 → 服务器临时下载并显示进度 → 点「保存到我的设备」把成片保存到本机。下载记录只存在当前浏览器 localStorage。
+- **抖音**：优先读取 `iesdouyin` 分享页的 SSR 数据（约 1 秒，直接得到 1080p / 720p / 540p 直链）；失败时回退到无头 Edge/Chrome 的 CDP 详情拦截通道。
+- **哔哩哔哩**：原生公开 API（`finger/spi` 取 buvid Cookie → `view` → `playurl` DASH），视频优先 H.264，下载后用 ffmpeg 合并音视频。机房 IP 直接抓 B 站网页会被 412，所以这里不靠 yt-dlp 抓网页；未登录通常最高 480P。可选：把 Netscape 格式的 `cookies.txt` 放到 `oxygen-api/data/tools/video/cookies.txt` 以解锁更高清晰度。
+- **接口（公开，无需登录）**：`POST /api/tools/video/probe`、`POST /api/tools/video/download`、`GET /api/tools/video/progress?id=…`、`GET /api/tools/video/file/{task_id}`。代码在 `app/video_tools.py`、`app/routers/tools.py`、`static/js/tools.js`。
+- **安全与限制**：只允许抖音 / 哔哩哔哩白名单域名（防 SSRF）；下载只能选本次解析结果内的 `format_id`；文件名由服务端生成；任务 ID 为随机 128-bit；按 IP 限流（解析 20 次 / 5 分钟，下载 8 次 / 10 分钟）；全局同时最多 2 个下载；解析结果 30 分钟过期，已下载文件 6 小时后清理。文件存放在 `oxygen-api/data/tools/video/downloads/<task_id>/`，不进仓库。
+- **依赖**：`websocket-client`（抖音浏览器兜底通道）、`imageio-ffmpeg`（ffmpeg 兜底）、`yt-dlp`（预留的其他站点通用通道）；Windows 服务器已在 `data/tools/video/ffmpeg.exe` 放置专用 ffmpeg。

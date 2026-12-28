@@ -9,9 +9,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import bootstrap, config
+from . import bootstrap, config, video_tools
 from .manager_client import manager
-from .routers import admin, auth, gateway, pool, user
+from .routers import admin, auth, gateway, pool, tools, user
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -33,6 +33,7 @@ async def _startup_auto_connect() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     bootstrap.init()
+    video_tools.warmup()
     task = asyncio.create_task(_startup_auto_connect())
     try:
         yield
@@ -87,6 +88,7 @@ app.include_router(auth.router)
 app.include_router(user.router)
 app.include_router(admin.router)
 app.include_router(pool.router)
+app.include_router(tools.router)
 app.include_router(gateway.router)
 
 

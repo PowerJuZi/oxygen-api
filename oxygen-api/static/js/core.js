@@ -174,7 +174,9 @@
     gauge: '<path d="M4.2 18a9 9 0 1 1 15.6 0"/><path d="M12 14.2l4.2-5.2"/><circle cx="12" cy="15" r="1.6"/>',
     sparkles: '<path d="M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9z"/><path d="M19 14l.9 2.3 2.3.9-2.3.9L19 20.4l-.9-2.3-2.3-.9 2.3-.9z"/>',
     droplet: '<path d="M12 2.8s6.6 7 6.6 11.4a6.6 6.6 0 0 1-13.2 0C5.4 9.8 12 2.8 12 2.8z"/>',
-    grid: '<rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/>'
+    grid: '<rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/>',
+    video: '<rect x="2.5" y="5" width="13.5" height="14" rx="2"/><path d="M16 10.2 21.5 7v10l-5.5-3.2z"/>',
+    download: '<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>'
   };
   window.icon = function (name, size) {
     var s = size || 18;

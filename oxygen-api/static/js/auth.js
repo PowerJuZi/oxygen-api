@@ -95,7 +95,10 @@
             '<span class="brand-tile">O₂</span>' +
             '<span><span class="l-name">' + esc(site) + '</span><span class="l-tag">Unified API Gateway</span></span>' +
           '</a>' +
-          themeToggleHtml() +
+          '<div class="login-top-actions">' +
+            '<a class="login-tool-link" href="#/tools" title="免登录实用工具">' + icon('video', 15) + '<span>实用工具</span></a>' +
+            themeToggleHtml() +
+          '</div>' +
         '</header>' +
 
         '<main class="login-main">' +
@@ -121,6 +124,11 @@
             '</div>' +
             '<div id="auth-pane"></div>' +
             '<div class="auth-secure">' + icon('lock', 12) + ' 仅限持邀请码的开发者</div>' +
+            '<a class="login-tools-entry" href="#/tools">' +
+              '<span class="lte-ic">' + icon('video', 18) + '</span>' +
+              '<span class="lte-main"><b>实用工具 · 视频解析下载</b><small>免登录可用 · 支持抖音 / 哔哩哔哩公开视频</small></span>' +
+              '<span class="lte-arrow">' + icon('chevR', 16) + '</span>' +
+            '</a>' +
           '</section>' +
         '</main>' +
 

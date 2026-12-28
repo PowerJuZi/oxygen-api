@@ -9,6 +9,7 @@
     '/models': { role: 'user', title: '模型列表', sub: '当前中转站开放的模型', render: function (el) { UserViews.models(el); } },
     '/logs': { role: 'user', title: '调用日志', sub: '每一笔经过中转站的调用记录', render: function (el) { UserViews.logs(el); } },
     '/docs': { role: 'user', title: '接入文档', sub: '用中转站令牌接入 OpenAI 兼容客户端', render: function (el) { UserViews.docs(el); } },
+    '/tools': { title: '实用工具', sub: '视频解析下载 · 粘贴公开视频链接，选清晰度，保存到你的设备', public: true, render: function (el) { ToolsView.render(el); } },
     '/admin/overview': { role: 'admin', title: '管理总览', sub: '站点运行情况、积分总览与上游号池', render: function (el) { AdminViews.overview(el); } },
     '/admin/invites': { role: 'admin', title: '邀请码', sub: '邀请码是唯一的注册入口，可为每个邀请码设置使用次数与赠送额度', render: function (el) { AdminViews.invites(el); } },
     '/admin/users': { role: 'admin', title: '用户管理', sub: '查看每个账号的积分与用量，调整角色、额度与状态', render: function (el) { AdminViews.users(el); } },
@@ -64,6 +65,8 @@
             navItem('#/models', 'cube', '模型列表') +
             navItem('#/logs', 'activity', '调用日志') +
             navItem('#/docs', 'book', '接入文档') +
+            '<div class="nav-section">实用工具</div>' +
+            navItem('#/tools', 'video', '视频解析下载') +
             adminNav +
           '</nav>' +
           '<div class="side-foot">' +
@@ -127,6 +130,10 @@
       return;
     }
     var route = ROUTES[path];
+    if (route.public && !me) {
+      ToolsView.renderPublic(document.getElementById('app'));
+      return;
+    }
     if (!me) {
       if (location.hash === '#/' || location.hash === '') { renderRoute(); } else { location.hash = '#/'; }
       return;
