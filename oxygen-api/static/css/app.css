@@ -851,6 +851,10 @@ html[data-theme="dark"] .polaroid { background: #f1ebdf; border-color: rgba(0, 0
 }
 .pool-ci-form select.input { width: auto; height: 32px; padding: 0 8px; border-radius: 2px; }
 .pool-ci-top .btn { height: 34px; padding: 0 14px; border-radius: 2px; }
+.pool-cold-stats { margin-top: 2px; }
+.pool-cold-stats .pool-ci-stat:first-child b { display: block; max-width: 320px; font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
+.pool-cold-note { display: flex; align-items: center; gap: 4px; margin-top: 4px; color: var(--accent); }
+.pool-cold-note .ic { flex: none; }
 
 /* ============================================================
    实用工具 · 视频解析下载（登录前后共用同一套视图）

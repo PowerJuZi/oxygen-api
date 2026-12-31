@@ -176,7 +176,8 @@
     droplet: '<path d="M12 2.8s6.6 7 6.6 11.4a6.6 6.6 0 0 1-13.2 0C5.4 9.8 12 2.8 12 2.8z"/>',
     grid: '<rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/>',
     video: '<rect x="2.5" y="5" width="13.5" height="14" rx="2"/><path d="M16 10.2 21.5 7v10l-5.5-3.2z"/>',
-    download: '<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>'
+    download: '<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>',
+    cold: '<path d="M12 2v20M4.2 6.6l15.6 10.8M19.8 6.6 4.2 17.4M9 4.3l3 2 3-2M9 19.7l3-2 3 2"/>'
   };
   window.icon = function (name, size) {
     var s = size || 18;

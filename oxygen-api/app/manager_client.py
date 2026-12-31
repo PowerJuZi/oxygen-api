@@ -384,6 +384,14 @@ class ManagerClient:
         data = await self.admin_call("POST", "/api/sandbox/sync")
         return data if isinstance(data, dict) else {}
 
+    async def set_cold_days(self, days: int) -> dict:
+        """设置冷号轮休天数（0 = 关闭；1-30 = 当班一天后连休 N 天）。
+
+        号池引擎会写入上游配置并重启上游调度，等待其验证生效后才返回（可能耗时数秒）。
+        """
+        data = await self.admin_call("PUT", "/api/pool/cold", json={"cold_days": int(days)}, timeout=90.0)
+        return data if isinstance(data, dict) else {}
+
 
     async def refresh_credits(self, force: bool = True, file: str | None = None) -> dict:
         """向号池引擎查询账号实时积分余额（force=True 强制绕过缓存直查上游）。"""

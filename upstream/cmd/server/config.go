@@ -204,6 +204,10 @@ type Config struct {
 		// 错误策略）。默认 "30m"（≤48 次/天/模型）；"0" 关停（完全回到现状行为）；
 		// 空值回落默认。
 		CostExploreInterval string `json:"cost_explore_interval"`
+		// ColdDays 冷号轮休：>0 时开启。每个号成功当班一天后，从次日 00:00 起
+		// 连休 N 个自然日（当班当天仍可继续用）；冷号期间只跳过对话选号，
+		// 签到/保活等排程照常。0 = 关闭（默认）。范围 0..30。
+		ColdDays int `json:"cold_days"`
 	} `json:"pool"`
 
 	SessionSticky struct {
@@ -504,6 +508,12 @@ func (c *Config) normalize() error {
 	}
 	if c.Pool.CreditFloor < 0 {
 		c.Pool.CreditFloor = 0
+	}
+	if c.Pool.ColdDays < 0 {
+		c.Pool.ColdDays = 0
+	}
+	if c.Pool.ColdDays > 30 {
+		return fmt.Errorf("pool.cold_days: %d 超出范围（0-30 天；0 = 关闭冷号轮休）", c.Pool.ColdDays)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Pool.CrossRealm)) {
 	case "", "off":

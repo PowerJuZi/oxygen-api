@@ -288,8 +288,9 @@ func (p *Pool) NoteSuccess(uid string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
+		now := time.Now()
 		e.successCount++
-		e.lastSuccess = time.Now()
+		e.lastSuccess = now
 		e.fails = 0
 		e.retryCount = 0
 		e.breakerUntil = time.Time{}
@@ -383,11 +384,21 @@ func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
 	if p.inFlightFull(e) {
 		return nil
 	}
+	// 冷号轮休：当天已有当班号时，旧的会话粘性绑定不能绕过当班限制直接使用暖号；
+	// 返回 nil 让 handler 解绑并走普通选号（会落到当班号）。
+	if p.coldDays > 0 && !e.dutyToday(now) {
+		for _, other := range p.byUID {
+			if other != e && other.dutyToday(now) && other.a.Realm() == e.a.Realm() {
+				return nil
+			}
+		}
+	}
 	// 保底积分（issue #364）：粘性号跌破阈值时也要让位，否则「一直用同一个号」
 	// 会把保底直接吃穿。返回 nil 后 handler 会解绑并重新选号。
 	if !p.creditFloorOKLocked(e) {
 		return nil
 	}
+	p.assignColdDutyLocked(e, now)
 	e.lastUsed = now
 	// 粘性路径同样推进 usedSeq/pickSeq：粘性重度使用的账号在 LRU 兜底
 	// （pick 按 usedSeq 选最旧）眼中不再是"最旧"，与 pick 的严格全序语义对齐
@@ -505,6 +516,8 @@ func (p *Pool) List() []Status {
 }
 func (p *Pool) statusOf(uid string, e *entry) Status {
 	now := time.Now()
+	cold := e.coldActive(now)
+	dutyToday := e.dutyToday(now) && !e.disabled && !e.manualDisabled
 	// reason 过期清理：非 disabled 账号若 until 已过期/零值，reason 清空（与落盘
 	// 清理 cooledReasonLocked 同口径）。disabled 账号的 reason 是禁用原因，保留。
 	_, reason := cooledReasonLocked(e, now)
@@ -539,6 +552,20 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		InFlight:         int(e.inFlight.Load()),
 		BreakerFails:     e.fails,
 		BreakerUntil:     e.breakerUntil,
+	}
+	if cold {
+		// 冷号休息计入非健康（cooling 口径），但单独透出 cold 字段，界面优先展示「冷号中」。
+		st.Cooling = true
+		st.Cold = true
+		cu := e.coldUntil
+		st.ColdUntil = &cu
+		st.ColdRemaining = int64(e.coldUntil.Sub(now).Seconds() + 0.999)
+		if st.ColdRemaining < 0 {
+			st.ColdRemaining = 0
+		}
+	}
+	if dutyToday {
+		st.DutyToday = true
 	}
 	if st.Disabled {
 		// 禁用账号透出禁用原因（运维看不到为什么死）。
@@ -582,6 +609,15 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		}
 		if remaining := e.refreshRisk.Until - now.Unix(); remaining > st.CoolRemaining {
 			st.CoolRemaining = remaining
+		}
+	}
+	if cold {
+		if st.Reason == "" {
+			st.Reason = "冷号轮休中（签到照常）"
+			st.CoolKind = "cold_rest"
+		}
+		if st.CoolRemaining < st.ColdRemaining {
+			st.CoolRemaining = st.ColdRemaining
 		}
 	}
 	return st

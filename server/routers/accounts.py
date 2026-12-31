@@ -895,6 +895,8 @@ async def list_accounts(upstream_id: int | None = Query(None),
         'accounts': accounts,
         'pool_synced': synced,
         'pool_available': bool(status.get('connected')),
+        # 冷号轮休：当前生效的休息天数（0 = 关闭）；上游新版本 /status 顶层带此字段。
+        'cold_days': int(status.get('cold_days') or 0) if isinstance(status, dict) else 0,
         # 分组上下文：前端据此标注「本列表来自哪个分组」，并决定能否在这里
         # 管理账号（没有本地目录的分组只能看，不能加 / 移 / 删）。
         'upstream': {

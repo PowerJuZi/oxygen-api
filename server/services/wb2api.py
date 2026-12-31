@@ -480,6 +480,14 @@ def merge_pool_status(accounts: list[dict], status: dict) -> list[dict]:
         a['refresh_risk'] = p.get('refresh_risk')
         a['manual_disabled'] = bool(p.get('manual_disabled'))
         a['manual_reason'] = str(p.get('manual_reason') or '')
+        # 冷号轮休（pool.cold_days）：上游只跳过对话选号，签到/保活等排程照常。
+        # cold=true → 冷号休息中；duty_today=true → 今天当班（当天仍可用，次日起进入冷号）。
+        a['cold'] = bool(p.get('cold'))
+        _cu = p.get('cold_until')
+        a['cold_until'] = _cu if isinstance(_cu, str) and _cu else None
+        _cr = p.get('cold_remaining_sec')
+        a['cold_remaining_sec'] = int(_cr) if isinstance(_cr, (int, float)) and _cr > 0 else None
+        a['duty_today'] = bool(p.get('duty_today'))
         # request illegal 表示上游账号封禁，重登无法解封；14017 只软冷却。
         a['disabled_reason'] = str(p.get('disabled_reason') or '')
         a['success_count'] = p.get('success_count')
@@ -2020,6 +2028,8 @@ _INT_RANGES: dict[str, tuple[int, int, str]] = {
     # 保底积分（issue #364）：低于该值的账号只作最后候选。0 = 关闭。
     # 上限 100 万：官方单号积分远低于此，留足空间又不至于误填超大值。
     'credit_floor': (0, 1000000, '积分'),
+    # 冷号轮休：每个号成功当班一天后从次日 00:00 起连休的天数；0 = 关闭。
+    'cold_days': (0, 30, '天'),
     'breaker_threshold': (1, 100, '次'),
     # 连败降权阈值（上游 cf1e7e5 新增 pool.degrade_threshold，默认 5）：ErrClient 与
     # 传输层失败连续达此次数即临时出池。登记以享受同样的区间校验。

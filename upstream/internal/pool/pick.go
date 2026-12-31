@@ -51,6 +51,7 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 		healthyOf = func(e *entry) bool { return realmOK(e) && e.healthyForModel(now, reqModel) }
 	}
 	var cands []*entry
+	dutyBusy := false // 当班号健康但当日已在途占满（并发溢出场景）
 	for uid, e := range p.byUID {
 		if tried != nil && tried[uid] {
 			continue
@@ -58,10 +59,34 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 		if !healthyOf(e) {
 			continue
 		}
+		if p.coldDays > 0 && e.dutyToday(now) && p.inFlightFull(e) {
+			dutyBusy = true
+		}
 		if p.inFlightFull(e) {
 			continue // 在途占满：跳过（max=0 不限时不触发）
 		}
 		cands = append(cands, e)
+	}
+	// 冷号轮休（pool.cold_days > 0）：当天已有当班号且它仍在候选里时，只用当班号，
+	// 其余暖号留在待命席；当班号故障/被 tried 排除时，暖号才接班成为新的当班号。
+	//
+	// 并发溢出例外：当班号仍然健康、只是当日 max_in_flight 占满时，允许暖号临时
+	// 分流（overflow），但**不改当班号、也不把它登记成新的当班号**——否则一个瞬时
+	// 突发就会把多个号同时用掉并让它们立刻进入冷号，命中「全部冷号」的极端情形。
+	// 等当班号腾出名额后，请求自然回到当班号；overflow 只是容量兜底，不改变轮休队列。
+	overflow := false
+	if p.coldDays > 0 && len(cands) > 0 {
+		duty := make([]*entry, 0, 1)
+		for _, e := range cands {
+			if e.dutyToday(now) {
+				duty = append(duty, e)
+			}
+		}
+		if len(duty) > 0 {
+			cands = duty
+		} else if dutyBusy {
+			overflow = true
+		}
 	}
 	// 保底积分（issue #364）：优先从「积分不低于 floor」的账号里选。全部低于保底
 	// 时保留原候选，不让阈值把池子清空（宁可继续用，也不要 503）。
@@ -236,6 +261,12 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 		log.Printf("[pool] cost explore model=%s realm=%q acct=%s window=%s",
 			reqModel, realm, logfmt.Label(e.a.UID, e.a.Nickname), p.costExploreInterval)
 	}
+	// 冷号轮休：选中即登记当班（首个请求还没返回时就锁定当日主号，避免首批并发把
+	// 多个暖号同时用掉）。已有当班号时上面已把候选限制到当班号；若它被 tried/
+	// 冷却挤掉而换了暖号，这里会把旧当班号清退、由新号接班。并发溢出分流不登记。
+	if !overflow {
+		p.assignColdDutyLocked(e, now)
+	}
 	e.lastUsed = now // 锁内即时标记：下一个进入 pick 的 goroutine 立即看到本号已用
 	p.pickSeq++
 	e.usedSeq = p.pickSeq // 单调序号：保证 usedSeq 严格全序（防惊群/LRU 的权威依据）
@@ -258,6 +289,9 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 		if e.disabled || e.manualDisabled || e.refreshRiskActive(now) {
 			continue // 禁用/手动停用的账号永不参与兜底
 		}
+		if e.coldActive(now) {
+			continue // 冷号轮休中的账号不参与全冷却兜底，必须休满到 coldUntil 自然解冷
+		}
 		if e.coolKind == CoolHard && !e.until.IsZero() && now.Before(e.until) {
 			continue // 余额耗尽号（处于有效 hard 冷却期）不参与兜底：等签到恢复，调了必 402
 		}
@@ -275,6 +309,8 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 	if best == nil {
 		return nil
 	}
+	// 全冷却兜底选中了一个非冷号的暖号/软冷却号，同样登记为当日当班号。
+	p.assignColdDutyLocked(best, now)
 	log.Printf("WARN: [pool] fallback_earliest_expiry acct=%s until=%s kind=%s", logfmt.Label(best.a.UID, best.a.Nickname), best.expiry(now).Format(time.RFC3339), best.fallbackKind(now))
 	best.lastUsed = time.Now()
 	// 兜底同样是「选中」，必须与 pick() 正常路径、粘性命中路径（PickByUIDForModel）

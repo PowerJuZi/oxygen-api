@@ -33,6 +33,9 @@ type Pool struct {
 	// 除非没有别的候选（否则阈值设高会直接 503）。`credits > 0` 才判断 —— 0 同时
 	// 表示「还没同步到余额」，启动时不能因此把整池排除。0 = 关闭（默认）。
 	creditFloor int64
+	// coldDays 冷号轮休天数（pool.cold_days，SetColdRotation 注入）：0 = 关闭；
+	// >0 = 每个号成功当班一天后，从次日 00:00 起连休 coldDays 个自然日。
+	coldDays int
 	// costExploreInterval costTier 条件探索窗口（issue #136 方案 a′，SetCostExploreInterval
 	// 注入；默认 defaultCostExploreInterval 30m）。tier 0 垄断 + tier 1 存在且距上次
 	// 探索 ≥ 窗口时，本次 pick 生效层切 tier 1-only（探索=搭车改道，零新增上游请求）。
@@ -147,6 +150,76 @@ func (p *Pool) SetCreditFloor(floor int64) {
 		floor = 0
 	}
 	p.creditFloor = floor
+}
+
+// SetColdRotation 注入冷号轮休天数（main 从 cfg.Pool.ColdDays 调用）。
+// 0 = 关闭：顺手清掉内存里的冷号状态（落盘随之清除），避免以后重新开启时复活旧轮休；
+// 正整数 = 当班一天后从次日 00:00 起连休 N 个自然日。
+func (p *Pool) SetColdRotation(days int) {
+	if days < 0 {
+		days = 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.coldDays = days
+	if days == 0 {
+		for _, e := range p.byUID {
+			if !e.coldUntil.IsZero() || e.coldDutyDay != "" {
+				e.coldUntil = time.Time{}
+				e.coldDutyDay = ""
+				p.dirty.Store(true)
+			}
+		}
+	}
+}
+
+// ColdDays 返回当前冷号轮休天数（0 = 关闭）。
+func (p *Pool) ColdDays() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.coldDays
+}
+
+// ColdSummary 汇总冷号轮休概况：当前处于冷号休息期的账号数 + 最早解冷时刻（无则零值）。
+func (p *Pool) ColdSummary() (count int, nextWake time.Time) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	now := time.Now()
+	for _, e := range p.byUID {
+		if e.coldActive(now) {
+			count++
+			if nextWake.IsZero() || e.coldUntil.Before(nextWake) {
+				nextWake = e.coldUntil
+			}
+		}
+	}
+	return count, nextWake
+}
+
+// assignColdDutyLocked 成功用过一个号后，把该号登记为当日当班号（冷号轮休开启时）。
+// 冷号休息从次日 00:00 起算，持续 coldDays 个自然日，coldUntil = 当天 00:00 + (1+coldDays) 天。
+// 同 realm 中此前当班的其他号立即退休（清掉当班日键，原 coldUntil 保留 => 立刻进入冷号期）：
+// 这样当班号中途故障、换到备用号成功后，旧当班号不会在同一天晚些时候又跳回来。
+// 调用方必须持有 p.mu 写锁。
+func (p *Pool) assignColdDutyLocked(e *entry, now time.Time) {
+	if p.coldDays <= 0 || e == nil {
+		return
+	}
+	today := localDayKey(now)
+	if e.coldDutyDay == today && now.Before(e.coldUntil) {
+		return
+	}
+	realm := e.a.Realm()
+	for _, other := range p.byUID {
+		if other != e && other.coldDutyDay == today && other.a.Realm() == realm {
+			other.coldDutyDay = ""
+		}
+	}
+	loc := now.Location()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	e.coldDutyDay = today
+	e.coldUntil = start.AddDate(0, 0, 1+p.coldDays)
+	p.dirty.Store(true)
 }
 
 // creditFloorOKLocked 该账号是否满足保底积分；调用方必须已持有 p.mu。

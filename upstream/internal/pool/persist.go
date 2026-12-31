@@ -197,6 +197,12 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 		if s.DegradeUntil != nil && !s.DegradeUntil.IsZero() && now.Before(*s.DegradeUntil) {
 			e.degradeUntil = *s.DegradeUntil
 		}
+		// 恢复冷号轮休进度：coldUntil 未来才恢复（与 BreakerUntil 同口径）。
+		// 当班日（coldDutyDay）一并恢复，保证当班当天重启后仍认当班号；过期自动失效。
+		if s.ColdUntil != nil && !s.ColdUntil.IsZero() && now.Before(*s.ColdUntil) {
+			e.coldUntil = *s.ColdUntil
+			e.coldDutyDay = s.ColdDutyDay
+		}
 		// 恢复 modelCooldowns，惰性过滤已过期条目（ResetAt 或 Until 在未来才恢复）。
 		// 防止重启后残留已过期的模型级冷却条目（与 pick 路径的 pruneExpiredModelCooldowns 同口径）。
 		if len(s.ModelCooldowns) > 0 {
@@ -417,6 +423,14 @@ func (p *Pool) stateOverviewLocked() stateFile {
 			du := e.degradeUntil
 			degradeUntil = &du
 		}
+		// 冷号轮休（pool.cold_days）落盘：仅未过期才写（过期不写，重启不留陈旧轮休）。
+		var coldUntil *time.Time
+		coldDutyDay := ""
+		if !e.coldUntil.IsZero() && now.Before(e.coldUntil) {
+			cu := e.coldUntil
+			coldUntil = &cu
+			coldDutyDay = e.coldDutyDay
+		}
 		// 惰性清理僵尸 reason：until 为零值或已过期时不写出 cool_kind/reason，
 		// 避免 state.json 残留「until=0001 零值 + reason=6004 model rate limit」
 		// 的不一致快照（模型级冷却不该污染账号级 coolKind/reason 域）。disabled
@@ -429,6 +443,8 @@ func (p *Pool) stateOverviewLocked() stateFile {
 			Reason:           reason,
 			ManualDisabled:   e.manualDisabled,
 			ManualReason:     e.manualReason,
+			ColdUntil:        coldUntil,
+			ColdDutyDay:      coldDutyDay,
 			RefreshRisk:      cloneRefreshRisk(e.refreshRisk),
 			Until:            e.until,
 			CoolKind:         coolKind,

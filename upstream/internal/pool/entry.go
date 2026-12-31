@@ -32,17 +32,23 @@ const degradeReason = "consecutive failures"
 
 // Status 单个账号对外暴露的状态（脱敏）。
 type Status struct {
-	RefreshRisk   *RefreshRiskStatus `json:"refresh_risk,omitempty"`
-	UID           string             `json:"uid"`
-	Realm         string             `json:"realm,omitempty"`
-	Nickname      string             `json:"nickname,omitempty"`
-	Credits       int64              `json:"credits"`
-	Cooling       bool               `json:"cooling"`
-	CoolKind      string             `json:"cool_kind,omitempty"`
-	CoolRemaining int64              `json:"cool_remaining_sec,omitempty"`
-	Until         time.Time          `json:"until,omitempty"`
-	Reason        string             `json:"reason,omitempty"`
-	SoftStreak    int                `json:"soft_streak,omitempty"` // 连续软冷却次数（指数退避指数，见 entry.softStreak）
+	RefreshRisk *RefreshRiskStatus `json:"refresh_risk,omitempty"`
+	UID         string             `json:"uid"`
+	Realm       string             `json:"realm,omitempty"`
+	Nickname    string             `json:"nickname,omitempty"`
+	Credits     int64              `json:"credits"`
+	Cooling     bool               `json:"cooling"`
+	// 冷号轮休（pool.cold_days > 0 时生效）：Cold 表示当前处于冷号休息期，不参与对话选号；
+	// DutyToday 表示今天是用它当班（当天仍可用，明天 00:00 起进入 ColdUntil 的休息期）。
+	Cold          bool       `json:"cold,omitempty"`
+	ColdUntil     *time.Time `json:"cold_until,omitempty"`
+	ColdRemaining int64      `json:"cold_remaining_sec,omitempty"`
+	DutyToday     bool       `json:"duty_today,omitempty"`
+	CoolKind      string     `json:"cool_kind,omitempty"`
+	CoolRemaining int64      `json:"cool_remaining_sec,omitempty"`
+	Until         time.Time  `json:"until,omitempty"`
+	Reason        string     `json:"reason,omitempty"`
+	SoftStreak    int        `json:"soft_streak,omitempty"` // 连续软冷却次数（指数退避指数，见 entry.softStreak）
 	// RateLimitedModels 当前仍在限额的模型列表（issue #36 限额台账）。
 	// 仅「带解析时间 6004」触发的模型级独立冷却（modelCooldowns 未到期条目）时非空，
 	// 每模型一行；运维据此看到"账号 A 的模型 X 还在限额中，预计 Z 时间恢复"。到期即消失（零回归）。
@@ -134,7 +140,13 @@ type entry struct {
 	// 持久化（stateAccount.ManualDisabled）：重启保留运维意图。
 	manualDisabled bool
 	manualReason   string
-	lastUsed       time.Time // 最近被选中时刻（防并发撞号）
+	// coldUntil / coldDutyDay 冷号轮休（pool.cold_days > 0）：
+	//   当班日当天（coldDutyDay == 今天）仍可被选中；从次日 00:00 到 coldUntil 为冷号休息期；
+	//   coldUntil 到期后自动恢复为暖号待命。由 NoteSuccess（成功用过）触发登记；
+	//   coldUntil/coldDutyDay 持久化到 state.json，重启不丢轮休进度。
+	coldUntil   time.Time
+	coldDutyDay string    // 本地日期 YYYY-MM-DD
+	lastUsed    time.Time // 最近被选中时刻（防并发撞号）
 	// usedSeq 单调递增的选中序号：每次被 pick 选中时取 p.pickSeq 自增值。
 	// Windows 等平台 time.Now() 精度有限（~0.5ms），高并发/快速连续选号时多个
 	// 账号 lastUsed 完全相等，基于 wall-clock 的 LRU/防惊群判定失效（高并发/低精度时钟下：
@@ -215,6 +227,9 @@ func (e *entry) healthy(now time.Time) bool {
 	if e.disabled || e.manualDisabled || e.refreshRiskActive(now) {
 		return false
 	}
+	if e.coldActive(now) {
+		return false
+	}
 	if !e.until.IsZero() && now.Before(e.until) {
 		return false
 	}
@@ -237,7 +252,28 @@ func (e *entry) healthy(now time.Time) bool {
 // 调用方负责 now 与冷却有效性的判断（本方法只看形态，不看冷却是否已过期）。
 func (e *entry) modelExempt() bool {
 	return len(e.modelCooldowns) > 0 &&
-		!e.disabled && !e.manualDisabled && !e.refreshRiskActive(time.Now()) && e.breakerUntil.IsZero()
+		!e.disabled && !e.manualDisabled && !e.refreshRiskActive(time.Now()) && e.breakerUntil.IsZero() &&
+		!e.coldActive(time.Now())
+}
+
+// localDayKey 本地时区的自然日键（YYYY-MM-DD），冷号轮休按自然日计算。
+func localDayKey(t time.Time) string {
+	return t.Local().Format("2006-01-02")
+}
+
+// coldActive 报告账号当前是否处于冷号休息期。
+// 当班日当天（coldDutyDay == 今天）不算冷号；次日起到 coldUntil 前都算；
+// coldUntil 到期自动失效（无需显式清除）。冷号轮休功能关闭时由 SetColdRotation(0) 清空字段。
+func (e *entry) coldActive(now time.Time) bool {
+	if e.coldUntil.IsZero() || !now.Before(e.coldUntil) {
+		return false
+	}
+	return e.coldDutyDay != localDayKey(now)
+}
+
+// dutyToday 报告账号是否今天当班且尚未进入冷号期。
+func (e *entry) dutyToday(now time.Time) bool {
+	return !e.coldUntil.IsZero() && now.Before(e.coldUntil) && e.coldDutyDay == localDayKey(now)
 }
 
 // modelCooled 报告账号对指定 model 是否正处 6004 模型级冷却（该模型的独立冷却未过期）。
@@ -359,11 +395,14 @@ type stateAccount struct {
 	// ManualDisabled 运维手动停用（issue #138/#118）。持久化——重启保留运维意图，
 	// 这也正是该功能要解决的痛点之一（旧权宜做法改 state.json 会被 5s flush 覆盖，
 	// 入口化后无需再碰文件）。零值也显式写出（运维口径，同 err_total 注释）。
-	ManualDisabled bool      `json:"manual_disabled"`
-	ManualReason   string    `json:"manual_reason,omitempty"`
-	Until          time.Time `json:"until,omitempty"`
-	CoolKind       CoolKind  `json:"cool_kind"`
-	SuccessCount   int64     `json:"success_count,omitempty"`
+	ManualDisabled bool   `json:"manual_disabled"`
+	ManualReason   string `json:"manual_reason,omitempty"`
+	// 冷号轮休：仅未过期才写出（与 BreakerUntil 同口径，指针 nil 时省略）。
+	ColdUntil    *time.Time `json:"cold_until,omitempty"`
+	ColdDutyDay  string     `json:"cold_duty_day,omitempty"`
+	Until        time.Time  `json:"until,omitempty"`
+	CoolKind     CoolKind   `json:"cool_kind"`
+	SuccessCount int64      `json:"success_count,omitempty"`
 	// err_total 累计错误计数。旧版 err_count（连续错误）仍可读：加载时映射到 err_total，
 	// 仅作一次性迁移，不再回写 err_count。
 	// 运维可见的运行态计数（err_total/soft_streak/session_dead_fails/credits_expiring）

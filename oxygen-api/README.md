@@ -161,3 +161,17 @@ Oxygen Api/                        ← 桌面文件夹（原 WorkBuddyManager）
 - **接口（公开，无需登录）**：`POST /api/tools/video/probe`、`POST /api/tools/video/download`、`GET /api/tools/video/progress?id=…`、`GET /api/tools/video/file/{task_id}`。代码在 `app/video_tools.py`、`app/routers/tools.py`、`static/js/tools.js`。
 - **安全与限制**：只允许抖音 / 哔哩哔哩白名单域名（防 SSRF）；下载只能选本次解析结果内的 `format_id`；文件名由服务端生成；任务 ID 为随机 128-bit；按 IP 限流（解析 20 次 / 5 分钟，下载 8 次 / 10 分钟）；全局同时最多 2 个下载；解析结果 30 分钟过期，已下载文件 6 小时后清理。文件存放在 `oxygen-api/data/tools/video/downloads/<task_id>/`，不进仓库。
 - **依赖**：`websocket-client`（抖音浏览器兜底通道）、`imageio-ffmpeg`（ffmpeg 兜底）、`yt-dlp`（预留的其他站点通用通道）；Windows 服务器已在 `data/tools/video/ffmpeg.exe` 放置专用 ffmpeg。
+
+## 十一、号池机制优化 · 冷号轮休（2026-12-31）
+
+- **配置**：`upstream/config.json` → `pool.cold_days`（整数，`0` 关闭，`1–30` = 当班用一天后从次日 00:00 起连休 N 个自然日）。管理后台「号池管理 → 冷号轮休」可直接选择并保存（0 / 1 / 2 / 3 / 5 / 7 / 10 / 14 / 30 天）；保存后由号池引擎自动重启上游调度使其生效，并等待 `/status` 验证 `cold_days` 已生效。接口：`GET/PUT /api/pool/cold`（号池引擎）、`PUT /api/admin/pool/cold`（Oxygen Api）。
+- **轮休规则（自然日）**：
+  - 每个 realm 每天第一个被选中的暖号成为「今日当班号」（选中即登记，避免首批并发把多个号同时用掉）。当天剩余时间的对话/媒体/搜索流量都优先走它；旧的会话粘性绑定不能绕过当班号限制。
+  - 当班号当天仍可用；**次日 00:00** 起进入冷号期，连休 `cold_days` 个自然日（`cold_until = 当班日 00:00 + (1+cold_days) 天`），到期自动回池为暖号待命。
+  - 当班号不可用（冷却/熔断/失败被 tried 排除）时，从暖号待命席按原三因子加权选出接班号并登记为新的当班号；旧当班号立刻进入冷号期。
+  - **并发溢出保护**：当班号仍健康、只是达到 `max_in_flight` 时，允许暖号临时分流，但**不登记为当班号、也不会让当班号冷号**；名额释放后流量回到当班号，避免瞬时突发把多个号同时打入冷号。
+  - 冷号只跳过对话选号（含粘性/模型选号/全冷却兜底）；上游定时签到、token 保活、活跃上报、猫猫旅行等仍遍历 `Pool.List()`，**签到照常**。管理端批量签到也不拦截 `cooling`（含冷号）。
+  - 全部号都在冷号/不可用时，对话请求按现有语义返回无可用账号，不会偷偷用冷号兜底；后台冷号卡片会显示当班号、冷号数量、最早解冷时间并给出提醒。
+- **状态字段**：上游 `/status` 顶层新增 `cold`（当前冷号数）、`cold_days`；每账号新增 `cold`、`cold_until`、`cold_remaining_sec`、`duty_today`。`state.json` 持久化 `cold_until` 与 `cold_duty_day`，重启上游后轮休进度不丢；关闭冷号（`cold_days=0`）会清理冷号状态。
+- **建议**：休息天数 ≤ 可用账号数 − 2（至少留一个待命号应对当班号故障）。例如 3 个号建议休 1 天；若休 2 天，一旦当天换过当班号，次日可能出现无暖号可用的空窗。
+- **线上设置（2026-12-31）**：当前已开启 `cold_days=1`；后台「号池管理」新增「冷号轮休」卡片，账号表新增「冷号中 / 今日当班」徽章与 `冷号休息至 …` 说明。

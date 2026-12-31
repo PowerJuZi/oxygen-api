@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import secrets
 import time
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
@@ -12,7 +13,7 @@ from pydantic import BaseModel, Field
 from .. import config, db, security
 from ..services import pricing
 from ..iputil import client_ip
-from ..services import autoupdate, gatewaycors, modelmap, reload, updater, wb2api
+from ..services import accountcache, autoupdate, gatewaycors, modelmap, reload, updater, wb2api
 
 router = APIRouter(prefix='/api', tags=['settings'])
 
@@ -65,6 +66,75 @@ async def save_upstream(body: dict, request: Request,
 def reload_state(user: dict = Depends(security.current_user)) -> dict:
     """上游重载状态，供前端展示「正在应用配置」。"""
     return reload.state()
+
+
+# ── 冷号轮休（pool.cold_days）──────────────────────────────
+def _cold_days_from_config() -> int:
+    """读取上游 config.json 的 pool.cold_days（0 = 关闭）。"""
+    try:
+        view = wb2api.load_upstream_config()
+        pool = view.get('pool') if isinstance(view, dict) else None
+        raw = pool.get('cold_days', 0) if isinstance(pool, dict) else 0
+        if isinstance(raw, bool):
+            return 0
+        return max(0, min(30, int(raw)))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+@router.get('/pool/cold')
+def get_pool_cold(user: dict = Depends(security.current_user)) -> dict:
+    """读取当前冷号轮休配置。"""
+    return {'cold_days': _cold_days_from_config()}
+
+
+@router.put('/pool/cold')
+async def save_pool_cold(body: dict, request: Request,
+                         user: dict = Depends(security.require_session_admin)) -> dict:
+    """保存冷号轮休天数（0 = 关闭，1-30 = 当班一天后连休 N 天）。
+
+    上游只在启动时读取 config.json，因此写入后重启上游调度使其生效（等待重启完成）。
+    冷号状态本身由上游池状态机持久化，重启不会丢失当班/解冷时间。
+    """
+    raw = body.get('cold_days') if isinstance(body, dict) else None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise HTTPException(status_code=400, detail='cold_days 必须是整数（0-30）')
+    days = int(raw)
+    if days < 0 or days > 30:
+        raise HTTPException(status_code=400, detail='冷号休息天数需在 0-30 之间（0 = 关闭）')
+    try:
+        wb2api.save_upstream_config({'pool': {'cold_days': days}})
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    security.audit(user, 'update_pool_cold', '', f'cold_days={days}；来源 {client_ip(request)}')
+    ok, msg = await wb2api.restart_container()
+    # 账号列表有 4 秒短期缓存；冷号天数变化后必须立即作废，否则前端保存后马上刷新
+    # 仍会读到旧的 cold_days（看起来像「保存没生效」）。
+    try:
+        accountcache.clear()
+    except Exception:  # noqa: BLE001
+        pass
+    verified = False
+    if ok:
+        # 重启后确认新配置已生效（上游正常返回且 cold_days 等于刚保存的值）
+        for _ in range(40):
+            await asyncio.sleep(0.4)
+            try:
+                st = await wb2api.get_status()
+            except Exception:  # noqa: BLE001
+                st = {}
+            if isinstance(st, dict) and st.get('connected') and str(st.get('cold_days')) == str(days):
+                verified = True
+                break
+    return {
+        'ok': bool(ok and verified),
+        'cold_days': days,
+        'restart_ok': bool(ok),
+        'verified': bool(verified),
+        'message': msg if ok else str(msg or '上游重启失败'),
+    }
 
 
 class UpstashTestIn(BaseModel):

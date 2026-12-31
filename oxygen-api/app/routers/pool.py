@@ -88,6 +88,10 @@ async def pool_accounts(user: dict = Depends(security.require_admin)) -> dict:
             "disabled": bool(a.get("disabled_by_panel") or a.get("manual_disabled") or a.get("disabled")),
             "is_expired": bool(a.get("is_expired")),
             "cooling": bool(a.get("cooling")),
+            "cold": bool(a.get("cold")),
+            "cold_until": a.get("cold_until") if isinstance(a.get("cold_until"), str) else None,
+            "cold_remaining_sec": int(a.get("cold_remaining_sec")) if isinstance(a.get("cold_remaining_sec"), (int, float)) and a.get("cold_remaining_sec") > 0 else None,
+            "duty_today": bool(a.get("duty_today")),
             "proxy": str(a.get("proxy") or ""),
             "note": str(a.get("note") or ""),
             "invalid_reason": str(a.get("invalid_reason") or a.get("disabled_reason") or ""),
@@ -101,6 +105,7 @@ async def pool_accounts(user: dict = Depends(security.require_admin)) -> dict:
         "credits_live": bool(live),
         "checked_today": sum(1 for r in rows if r["checkin_today"]),
         "pool_available": bool(data.get("pool_available")),
+        "cold_days": int(data.get("cold_days") or 0),
         "manageable": bool(data.get("manageable", True)),
         "upstream": {
             "id": upstream.get("id"),
@@ -497,3 +502,37 @@ async def pool_sandbox_sync(request: Request,
         ip=security.client_ip(request),
     )
     return {"ok": True, **data}
+
+
+# ================================================================ 冷号轮休（pool.cold_days）
+
+class ColdDaysIn(BaseModel):
+    cold_days: int = 0
+
+
+@router.put("/cold")
+async def pool_cold_set(body: ColdDaysIn, request: Request,
+                        admin: dict = Depends(security.require_admin)) -> dict:
+    """设置冷号轮休天数：0 = 关闭，1-30 = 每个号当班一天后从次日起连休 N 天。
+
+    保存后号池引擎会重启上游调度使其生效（通常数秒）。冷号期间只跳过对话选号，
+    每日签到/保活等定时任务照常运行。
+    """
+    days = int(body.cold_days)
+    if days < 0 or days > 30:
+        raise HTTPException(status_code=400, detail="冷号休息天数需在 0-30 之间（0 = 关闭）")
+    try:
+        data = await manager.set_cold_days(days)
+    except ManagerError as exc:
+        raise _fail(exc) from None
+    ok = bool(data.get("ok"))
+    security.audit(
+        admin["username"], "pool_cold_set", str(days),
+        f"冷号轮休 {'开启，连休 ' + str(days) + ' 天' if days > 0 else '关闭'}；"
+        f"{'重启并验证成功' if ok else ('已保存，但生效验证失败：' + str(data.get('message') or ''))}；"
+        f"来源 {security.client_ip(request)}",
+        ip=security.client_ip(request),
+    )
+    if not ok:
+        raise HTTPException(status_code=502, detail=str(data.get("message") or "冷号设置已保存，但上游重启/生效验证失败，请稍后刷新查看"))
+    return data

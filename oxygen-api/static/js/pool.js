@@ -21,9 +21,26 @@
     if (a.needs_relogin) out += badge('需重登', 'err');
     else if (a.is_expired) out += badge('已过期', 'warn');
     if (a.disabled) out += (out ? ' ' : '') + badge('已停用', 'muted');
+    else if (a.cold) out += (out ? ' ' : '') + badge('冷号中', 'warn');
     else if (a.cooling) out += (out ? ' ' : '') + badge('冷却中', 'warn');
+    if (a.duty_today && !a.disabled && !a.cold) out += (out ? ' ' : '') + badge('今日当班', 'ok');
     if (!out) out = badge('正常', 'ok');
     return out;
+  }
+
+  function parseServerTimeMs(value) {
+    if (!value) return null;
+    var ms = Date.parse(value);
+    return isNaN(ms) ? null : ms;
+  }
+
+  function coldStatusLine(a) {
+    if (a.cold) {
+      var ms = parseServerTimeMs(a.cold_until);
+      return ms == null ? '冷号轮休中，签到照常' : ('冷号休息至 ' + fmtTime(ms / 1000) + '，签到照常');
+    }
+    if (a.duty_today && !a.disabled) return '今日当班，今天继续可用；明天起进入冷号休息';
+    return '';
   }
 
   function maskMachine(v) {
@@ -263,6 +280,8 @@
         var rows = acc.accounts.map(function (a) {
           var stHtml = statusBadges(a);
           var reason = a.invalid_reason ? '<div class="small muted" title="' + esc(a.invalid_reason) + '">' + esc(a.invalid_reason) + '</div>' : '';
+          var coldNote = coldStatusLine(a);
+          if (coldNote) reason += '<div class="small ' + (a.cold ? 'pool-cold-note' : 'muted') + '">' + icon('cold', 12) + ' ' + esc(coldNote) + '</div>';
           var ciBadge = a.checkin_today
             ? badge('已签', 'ok')
             : (a.checkin_supported === false ? badge('不支持', 'muted') : (a.skip_tasks ? badge('不参与', 'muted') : badge('未签', 'warn')));
@@ -295,7 +314,58 @@
             '<button type="button" class="btn btn-sm" id="pool-refresh">' + icon('refresh', 14) + '刷新</button>' +
             '<button type="button" class="btn btn-sm btn-primary" id="pool-add-account"' + (acc && !acc.manageable ? ' disabled' : '') + '>' + icon('plus', 14) + '扫码添加账号</button>' +
           '</div>' +
-        '</div>' + body + '</div>';
+      '</div>' + body + '</div>';
+    }
+
+    function buildColdCard() {
+      var acc = st.accounts, up = st.status || {};
+      var days = 0;
+      if (acc && acc.cold_days != null) days = Number(acc.cold_days) || 0;
+      else if (up && up.cold_days != null) days = Number(up.cold_days) || 0;
+      var enabled = days > 0;
+      var accounts = (acc && acc.accounts) ? acc.accounts : [];
+      var total = accounts.length;
+      var coldOnes = accounts.filter(function (a) { return !!a.cold; });
+      var duty = accounts.filter(function (a) { return !!a.duty_today && !a.cold && !a.disabled; });
+      var nextMs = null;
+      coldOnes.forEach(function (a) {
+        var ms = parseServerTimeMs(a.cold_until);
+        if (ms != null && (nextMs == null || ms < nextMs)) nextMs = ms;
+      });
+      var opts = [0, 1, 2, 3, 5, 7, 10, 14, 30];
+      if (opts.indexOf(days) < 0) opts.push(days);
+      opts.sort(function (x, y) { return x - y; });
+      var optHtml = opts.map(function (n) {
+        return '<option value="' + n + '"' + (n === days ? ' selected' : '') + '>' + (n === 0 ? '0 天（关闭）' : n + ' 天') + '</option>';
+      }).join('');
+      var dutyNames = duty.length ? duty.map(function (a) { return a.nickname; }).join('、') : '—';
+      var standby = Math.max(0, total - coldOnes.length - duty.length);
+      var warn = '';
+      if (enabled && total > 0 && duty.length === 0) {
+        if (coldOnes.length >= total) {
+          warn = '<div class="info-box warn mt-12">当前全部账号都在冷号休息或不可用，对话请求暂时没有可用账号；请等待解冷、增加账号，或缩短休息天数 / 关闭冷号轮休。</div>';
+        } else {
+          warn = '<div class="info-box mt-12">今天还没有当班号：下一次成功调用会自动从暖号中选一个当班，从明天 00:00 起进入冷号休息 ' + days + ' 天。</div>';
+        }
+      }
+      var guide = enabled
+        ? '<div class="small muted mt-12">轮休规则：当班号当天继续承接对话；次日 00:00 起连休 ' + days + ' 天，期间跳过选号，但签到、保活等任务照常。建议休息天数 ≤ 可用账号数 − 2（至少留一个待命号应对临时故障）；例如 3 个可用号建议休 1 天。</div>'
+        : '<div class="small muted mt-12">关闭时保持原来的多号加权选号。开启后每个自然日只让一个当班号承接对话，用过的号休息 N 天再回池。</div>';
+      return '<div class="card" id="pool-cold-card">' +
+        '<div class="card-head"><div><h3 class="card-title">' + icon('cold', 17) + '冷号轮休</h3>' +
+          '<div class="card-sub">一个号当班用过一天后，自动进入冷号休息若干天；冷号只跳过对话选号，每日签到照常。</div></div>' +
+          '<div class="row">' + (enabled ? badge('已开启 · 连休 ' + days + ' 天', 'ok') : badge('未开启', 'muted')) + '</div></div>' +
+        '<div class="pool-ci-stats pool-cold-stats">' +
+          '<div class="pool-ci-stat"><b>' + esc(dutyNames) + '</b><span>今日当班</span></div>' +
+          '<div class="pool-ci-stat"><b>' + fmtNum(coldOnes.length) + '<small> / ' + fmtNum(total) + '</small></b><span>冷号休息中' + (nextMs != null ? ' · 最早 ' + esc(fmtTime(nextMs / 1000)) + ' 解冷' : '') + '</span></div>' +
+          '<div class="pool-ci-stat"><b>' + fmtNum(standby) + '<small> 个</small></b><span>暖号待命 / 其他</span></div>' +
+        '</div>' +
+        '<div class="pool-ci-form">' +
+          '<label class="small muted">每个用过的号休息</label><select class="input" id="cold-days">' + optHtml + '</select>' +
+          '<button type="button" class="btn btn-primary btn-sm" id="cold-save">' + icon('check', 14) + '保存冷号设置</button>' +
+          '<span class="small muted">选 0 = 关闭。保存后上游调度会重启以生效（约数秒，期间请求可能短暂重连）。</span>' +
+        '</div>' + warn + guide +
+      '</div>';
     }
 
     function buildCheckinCard() {
@@ -482,6 +552,7 @@
       el.innerHTML = '<div class="stack">' +
         buildTiles() +
         buildAccountsCard() +
+        buildColdCard() +
         buildCheckinCard() +
         '<div class="grid-2">' + buildRoutesCard() + buildSandboxCard() + '</div>' +
         buildSettingsCard() +
@@ -503,6 +574,17 @@
 
       // 刷新 / 刷新积分 / 扫码添加
       q('#pool-refresh').addEventListener('click', function () { load(); });
+      var coldSave = q('#cold-save');
+      if (coldSave) coldSave.addEventListener('click', function () {
+        var sel = q('#cold-days');
+        var days = parseInt(sel ? sel.value : '0', 10);
+        if (isNaN(days) || days < 0 || days > 30) { toast('冷号休息天数需在 0-30 天之间', 'error'); return; }
+        withBtn(coldSave, async function () {
+          var r = await api('PUT', '/api/admin/pool/cold', { cold_days: days });
+          toast('冷号轮休已' + (days > 0 ? ('开启：每个号当班一天后连休 ' + days + ' 天') : '关闭') + ' · ' + (r.message || '上游已重启生效'), 'success', 5000);
+          await load();
+        });
+      });
       var ciRun = q('#ci-run');
       if (ciRun) ciRun.addEventListener('click', function (e) {
         var b = e.currentTarget;

@@ -107,6 +107,10 @@ func main() {
 	p.SetCreditExhausted(cfg.CreditExhaustedDur) // 积分耗尽后的冷却时长（credit_exhausted，0 = 旧行为）               // 软冷却指数退避封顶（soft_rate_max，默认 2h）
 	p.SetWeights(cfg.Pool.IdleWeightPerHour, cfg.Pool.IdleWeightMax)
 	p.SetCostExploreInterval(cfg.CostExploreIntervalDur) // costTier 探索窗口（issue #136，默认 30m；0 关停）
+	p.SetColdRotation(cfg.Pool.ColdDays)                 // 冷号轮休（pool.cold_days；0 = 关闭）
+	if cfg.Pool.ColdDays > 0 {
+		log.Printf("冷号轮休已开启：每个号成功当班一天后，从次日 00:00 起连休 %d 天（冷号不参与对话选号，签到/保活照常）", cfg.Pool.ColdDays)
+	}
 
 	// 会话粘性路由（可配关闭）。
 	var sessRouter *session.Router
